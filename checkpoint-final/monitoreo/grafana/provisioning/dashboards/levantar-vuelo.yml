@@ -1,0 +1,10 @@
+# Grafana carga los tableros de esta carpeta al arrancar. El de
+# levantar-vuelo.json se genera con monitoreo/tablero.py (no editarlo a mano:
+# cambiar el script y volver a correrlo).
+apiVersion: 1
+providers:
+  - name: levantar-vuelo
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -11,15 +11,14 @@ defmodule LevantarVuelo.Application do
       cluster_children() ++
         [
           # Registro distribuido: "vuelo X -> pid" visible desde cualquier nodo.
-          # members: :auto hace que Horde sume y saque nodos solo, a medida que
-          # libcluster los conecta o se caen.
+          # Sin `members: :auto`: los miembros los fija ClusterMembership (ver
+          # ese módulo; `:auto` tenía una carrera que borraba vuelos vivos).
           # sync_interval: cada cuánto se propaga el registro a los otros nodos
           # (por defecto 300 ms). Mientras no se propaga, otro nodo no encuentra
           # un vuelo recién creado; FlightServer reintenta un poco por eso.
           {Horde.Registry,
            name: LevantarVuelo.Registry,
            keys: :unique,
-           members: :auto,
            delta_crdt_options: [sync_interval: 100]},
           # Alertas replicadas en todos los nodos con un CRDT (AP): cada nodo tiene
           # su copia y se sincronizan solas. Ver AlertIndex.
@@ -30,6 +29,13 @@ defmodule LevantarVuelo.Application do
           # Copias de vuelos de este y otros nodos. Va antes que los FlightServer,
           # que al arrancar le piden la última copia de su vuelo.
           LevantarVuelo.ReplicaStore,
+          # Re-replicación: completa las copias que falten en los otros nodos
+          # (anti-entropía). Va después del ReplicaStore, al que le pregunta qué tiene.
+          LevantarVuelo.ReplicaKeeper,
+          # Métricas del nodo para Prometheus (GET /metrics). Es dueño de las tablas
+          # ETS donde el router y los FlightServer cuentan; va después del
+          # ReplicaStore, al que le pregunta cuántas copias hay en cada scrape.
+          LevantarVuelo.Metrics,
           # Supervisor distribuido: elige en qué nodo vive cada FlightServer y, si el
           # nodo se cae, lo reinicia en otro. UniformQuorumDistribution además apaga
           # los procesos de un nodo que queda aislado de la mayoría (partición de red).
@@ -42,8 +48,10 @@ defmodule LevantarVuelo.Application do
            name: LevantarVuelo.DynamicSupervisor,
            strategy: :one_for_one,
            distribution_strategy: Horde.UniformQuorumDistribution,
-           members: :auto,
            delta_crdt_options: [sync_interval: 100]},
+          # Los miembros de los dos procesos de Horde de arriba. Va después de
+          # ellos: al arrancar les fija la lista (ver ClusterMembership).
+          LevantarVuelo.ClusterMembership,
           {Bandit, plug: LevantarVuelo.Router, port: System.get_env("PORT", "4000")}
         ]
 

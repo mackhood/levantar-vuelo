@@ -3,10 +3,15 @@ defmodule LevantarVuelo.FlightServer do
 
   require Logger
 
-  alias LevantarVuelo.{Flight, Notifier, ReplicaStore, Replicas, SafeCall}
+  alias LevantarVuelo.{Flight, Metrics, Notifier, ReplicaStore, Replicas, SafeCall}
 
   # Cada cuánto se reintenta algo que falló por falta de quórum de réplicas
   @retry_ms 1_000
+
+  # Cada cuánto el vuelo revisa que el registro siga apuntándolo (ver
+  # :check_name). No hace falta que sea seguido: es para no quedar colgado
+  # para siempre, no para reaccionar rápido.
+  @name_check_ms 5_000
 
   # Cuántas veces y cada cuánto se reintenta un vuelo que no aparece (ver call/3)
   @not_found_retries 3
@@ -39,7 +44,7 @@ defmodule LevantarVuelo.FlightServer do
   # asi no mata el proceso que llama si el vuelo no existe, se cae, o su nodo se desconecta.
   #
   # Si el vuelo no aparece en el registro, reintenta un par de veces antes de
-  # decir que no existe: Horde.Registry tarda un instante en enterarse de un
+  # decidir qué pasó: Horde.Registry tarda un instante en enterarse de un
   # vuelo recién creado en otro nodo (o recién reiniciado tras una caída).
   # Reintentar es seguro: con :noproc el pedido no le llegó a nadie.
   defp call(flight_id, msg, retries \\ @not_found_retries) do
@@ -48,8 +53,38 @@ defmodule LevantarVuelo.FlightServer do
         Process.sleep(@not_found_retry_ms)
         call(flight_id, msg, retries - 1)
 
-      {:error, :noproc} -> {:error, :not_found}      # Para un vuelo, "no hay proceso" es "no existe"
+      {:error, :noproc} -> not_found_or_recovering(flight_id)
       other -> other                                 # La respuesta, o :down / :nodedown / :timeout tal cual
+    end
+  end
+
+  # "No hay proceso" tiene dos significados muy distintos:
+  #
+  #   * El id es inventado: nadie lo creó nunca → 404, no existe.
+  #   * El vuelo existe pero su proceso no está: se está relanzando en otro
+  #     nodo (failover, tarda una fracción de segundo) o es un huérfano (su
+  #     nodo se cayó antes de que Horde lo anunciara, y nadie lo reinicia).
+  #     → 503, reintentá; pero solo durante un plazo. Pasado el plazo es un
+  #     huérfano, y reintentar no sirve: 404.
+  #
+  # Se distinguen mirando si este nodo guarda una copia: un vuelo que existió
+  # dejó su copia en las réplicas. Sin quórum (1 de 3 vivos) este nodo es una de
+  # ellas, que es justo cuando pasa el caso. El plazo lo lleva el ReplicaStore
+  # (ver "Vuelo sin proceso" ahí): anotamos cada vez que un pedido no encuentra
+  # proceso y preguntamos si ya venció. Con más nodos que `factor` el nodo que
+  # atiende puede no ser réplica de este vuelo y contestar 404 aunque se esté
+  # recuperando: es un límite conocido (ver docs/tradeoffs.md).
+  #
+  # Un vuelo vivo que no consiguió quórum no pasa por acá: responde 503 desde
+  # su proceso, sin límite de tiempo. Ese vuelo existe y va a volver.
+  defp not_found_or_recovering(flight_id) do
+    # SafeCall y no GenServer.call: es el camino de cada 404. Si el ReplicaStore
+    # no contesta a tiempo, el pedido sale 404 y no 500.
+    case SafeCall.run(fn -> ReplicaStore.note_unattended(flight_id) end) do
+      :within -> {:error, :no_quorum}
+      :expired -> {:error, :not_found}
+      :none -> {:error, :not_found}
+      {:error, _} -> {:error, :not_found}
     end
   end
 
@@ -68,6 +103,11 @@ defmodule LevantarVuelo.FlightServer do
   def init(flight_attrs) do
     state = %{flight: nil, attrs: flight_attrs, epoch: 0, version: 0, replicas: []}
 
+    # Este vuelo vuelve a tener proceso en este nodo: se borra el plazo del
+    # huérfano, si lo había (ver not_found_or_recovering/1). Un vuelo que se
+    # recuperó no puede seguir respondiendo 404 por un plazo que arrancó antes.
+    ReplicaStore.note_attended(flight_attrs.id)
+
     # Recuperar el vuelo implica hablar con otros nodos. Lo hacemos en
     # handle_continue, apenas termina init, para no frenar al supervisor que
     # nos está arrancando. Los pedidos que lleguen mientras tanto esperan en el mailbox.
@@ -82,12 +122,51 @@ defmodule LevantarVuelo.FlightServer do
   # está un vuelo aunque esté saturado.
   @impl true
   def handle_call(msg, from, state) do
-    if msg != :location and overloaded?() do
-      {:reply, {:error, :overloaded}, state}
-    else
-      handle_request(msg, from, state)
+    reply =
+      if msg != :location and overloaded?() do
+        {:reply, {:error, :overloaded}, state}
+      else
+        handle_request(msg, from, state)
+      end
+
+    count_operation(msg, reply, state)
+    reply
+  end
+
+  # Métricas (ver LevantarVuelo.Metrics): cada operación contada una vez por
+  # pedido, con el resultado que le llegó al cliente. :location no es una
+  # operación de negocio (es diagnóstico) y no se cuenta.
+  defp count_operation(msg, reply, state) do
+    case op_name(msg) do
+      nil ->
+        :ok
+
+      op ->
+        Metrics.inc(:flight_operations,
+          flight_id: state.attrs.id,
+          op: op,
+          result: result_of(reply)
+        )
     end
   end
+
+  defp op_name(:get), do: "get"
+  defp op_name({:reserve, _, _}), do: "reserve"
+  defp op_name({:assign_seats, _, _}), do: "assign_seats"
+  defp op_name(_other), do: nil
+
+  # El resultado sale del reply: {:reply, {:ok, _}, _} es ok. Los {:error, átomo}
+  # que son fallas transitorias (503) se cuentan con su propio motivo, que es
+  # lo que las alertas necesitan ver. El resto son errores de negocio (422/409):
+  # uno solo, "error".
+  defp result_of({:reply, {:ok, _}, _}), do: "ok"
+  defp result_of({:reply, {:error, :no_quorum}, _}), do: "no_quorum"
+  defp result_of({:reply, {:error, :stale_epoch}, _}), do: "stale_epoch"
+  defp result_of({:reply, {:error, :overloaded}, _}), do: "overloaded"
+  defp result_of({:reply, {:error, _business}, _}), do: "error"
+  # El primario se retira (fencing): el cliente igual recibió {:error, :stale_epoch}
+  defp result_of({:stop, _reason, {:error, :stale_epoch}, _state}), do: "stale_epoch"
+  defp result_of(_other), do: "error"
 
   # Dónde vive el vuelo y cómo está su réplica (GET /flights/:id/location).
   # Contesta aunque el vuelo se esté recuperando: sirve para ver dónde quedó trabado.
@@ -134,6 +213,7 @@ defmodule LevantarVuelo.FlightServer do
          {:ok, state} <- commit(state, new_flight) do
       # Si el vuelo se cerró al quedarse sin asientos, notificamos
       if match?({:closed, :sold_out}, new_flight.status) do
+        Metrics.inc(:flights_closed, reason: "sold_out")
         notify_all(new_flight)
       end
 
@@ -152,6 +232,7 @@ defmodule LevantarVuelo.FlightServer do
 
     case commit(state, closed_flight) do
       {:ok, state} ->
+        Metrics.inc(:flights_closed, reason: "expired")
         Notifier.notify(cancelled_users, {:flight_closed, closed_flight.id, :expired})
         {:noreply, state}
 
@@ -169,6 +250,51 @@ defmodule LevantarVuelo.FlightServer do
   def handle_info(:offer_expired, state), do: {:noreply, state}
 
   def handle_info(:recover, state), do: recover(state)
+
+  # ¿Sigue siendo este proceso el que el registro devuelve para este vuelo?
+  #
+  # Hace falta preguntarlo porque el `Horde.Registry` puede perder la entrada de
+  # un proceso vivo al reconectarse un nodo (ver issue #9): el proceso queda
+  # inalcanzable, el `ReplicaKeeper` levanta un primario nuevo —que sí se
+  # registra— y este se queda colgado sin que nadie lo note. El fencing solo lo
+  # retiraría si intentara escribir, y nadie puede pedirle nada.
+  #
+  # Se retira solo si el registro apunta a OTRO proceso vivo: ahí hay un
+  # primario nuevo y este ya no tiene nada que hacer. Si el registro contesta
+  # vacío no se retira, porque puede ser el único vivo (es justo el estado del
+  # #9) y apagarlo dejaría el vuelo sin nadie.
+  def handle_info(:check_name, state) do
+    schedule_name_check()
+
+    case Horde.Registry.lookup(LevantarVuelo.Registry, state.attrs.id) do
+      [{pid, _}] when pid != self() ->
+        Logger.warning(
+          "Vuelo #{state.attrs.id}: el registro apunta a #{inspect(pid)} y no a mí; me retiro"
+        )
+
+        {:stop, {:shutdown, :replaced}, state}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  # Este proceso ya no cuenta nada para este vuelo: se borran sus series para
+  # que no queden en ETS ni en /metrics para siempre.
+  #
+  # Corre en la baja ordenada, que es el caso que importa: el vuelo se retira
+  # por fencing ({:stop, {:shutdown, :stale_epoch}}) porque el primario ahora
+  # vive en otro nodo, y es ese nodo el que cuenta sus operaciones.
+  #
+  # No corre si el proceso muere de golpe (este GenServer no atrapa exits), y
+  # ahí no hace falta: si se cae y Horde lo reinicia en este mismo nodo, el
+  # proceso nuevo sigue usando las mismas series; y si se cae el nodo entero,
+  # las tablas se van con él.
+  @impl true
+  def terminate(_reason, state) do
+    Metrics.forget_flight(state.attrs.id)
+    :ok
+  end
 
   # ---------------------------------------------------------------------------
   # Réplica (ver docs/plan.md, sección 3)
@@ -188,6 +314,7 @@ defmodule LevantarVuelo.FlightServer do
          {:ok, saved} <- ReplicaStore.replicate(replicas, attrs.id, {epoch + 1, version}, flight) do
       Logger.info("Vuelo #{attrs.id} activo en #{node()}: época #{epoch + 1}, versión #{version}")
       schedule_offer_end(flight)
+      schedule_name_check()
       {:noreply, %{state | flight: flight, epoch: epoch + 1, version: version, replicas: saved}}
     else
       # CP: sin quórum no sabemos si tenemos lo último. Hasta que vuelva, contesta 503.
@@ -264,6 +391,8 @@ defmodule LevantarVuelo.FlightServer do
   end
 
   defp schedule_offer_end(_closed_flight), do: :ok
+
+  defp schedule_name_check, do: Process.send_after(self(), :check_name, @name_check_ms)
 
   defp ms_until(datetime) do
     diff = DateTime.diff(datetime, DateTime.utc_now(), :millisecond)

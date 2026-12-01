@@ -1,0 +1,13 @@
+# Grafana arranca con Prometheus ya configurado como fuente de datos.
+# "prometheus" es el nombre del servicio, en compose y en Kubernetes.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      # El intervalo de scrape: los rate() del tablero no pueden usar menos
+      timeInterval: 5s

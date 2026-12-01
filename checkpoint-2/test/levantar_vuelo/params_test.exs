@@ -6,6 +6,7 @@ defmodule LevantarVuelo.ParamsTest do
   @vuelo %{
     "id" => "fl_1",
     "airline" => "AR",
+    "aircraft_type" => "Boeing 737",
     "origin" => "EZE",
     "destination" => "MAD",
     "departs_at" => "2026-12-20T22:00:00Z",
@@ -18,10 +19,13 @@ defmodule LevantarVuelo.ParamsTest do
       assert {:ok, attrs} = Params.flight(@vuelo)
       assert attrs.departs_at == ~U[2026-12-20 22:00:00Z]
       assert attrs.capacity == %{window: 2, aisle: 2, middle: 1}
+      assert attrs.aircraft_type == "Boeing 737"
     end
 
     test "rechaza campos faltantes, fechas inválidas y capacidades negativas" do
       assert {:error, _} = Params.flight(Map.delete(@vuelo, "airline"))
+      assert {:error, _} = Params.flight(Map.delete(@vuelo, "aircraft_type"))
+      assert {:error, _} = Params.flight(%{@vuelo | "aircraft_type" => ""})
       assert {:error, "departs_at" <> _} = Params.flight(%{@vuelo | "departs_at" => "mañana"})
       assert {:error, _} = Params.flight(put_in(@vuelo, ["capacity", "window"], -1))
       assert {:error, _} = Params.flight(%{@vuelo | "id" => 123})
@@ -34,7 +38,10 @@ defmodule LevantarVuelo.ParamsTest do
 
       assert {:ok, %{date: nil, month: nil}} = Params.alert(base)
       assert {:ok, %{date: ~D[2026-12-20]}} = Params.alert(Map.put(base, "date", "2026-12-20"))
-      assert {:ok, %{month: {2026, 12}}} = Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 12}))
+
+      assert {:ok, %{month: {2026, 12}}} =
+               Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 12}))
+
       assert {:error, _} = Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 13}))
     end
   end

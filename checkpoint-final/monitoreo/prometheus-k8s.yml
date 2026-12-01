@@ -1,0 +1,26 @@
+# Prometheus dentro de kind. Igual que prometheus.yml (compose), pero
+# los nombres son los del DNS de Kubernetes: un Service "headless" (sin IP
+# propia) devuelve la IP de cada pod, y Prometheus scrapea cada una.
+#
+#   levantar-vuelo-nodos               los pods de la región principal (2-service-nodos.yaml)
+#   levantar-vuelo-contingencia-nodos  el pod de contingencia (k8s/monitoreo/1-services.yaml)
+#
+# Lo carga k8s/monitoreo.sh en un ConfigMap.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: principal
+    dns_sd_configs:
+      - names: [levantar-vuelo-nodos.default.svc.cluster.local]
+        type: A
+        port: 4000
+        refresh_interval: 5s
+
+  - job_name: contingencia
+    dns_sd_configs:
+      - names: [levantar-vuelo-contingencia-nodos.default.svc.cluster.local]
+        type: A
+        port: 4000
+        refresh_interval: 5s

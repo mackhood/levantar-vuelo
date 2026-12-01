@@ -15,5 +15,10 @@ config :levantar_vuelo, :flight_max_mailbox, 1_000
 
 # Los tests corren en un solo nodo: con quórum 2 no se podría confirmar nada.
 if config_env() == :test do
+  # El ReplicaKeeper se dispara a mano en los tests (`check/0`): sin esto, su
+  # paso automático revive, en el medio de un test, un vuelo que el test
+  # necesita sin proceso.
+  config :levantar_vuelo, :keeper_interval_ms, :timer.hours(1)
+
   config :levantar_vuelo, :replication, factor: 1, write_quorum: 1, read_quorum: 1, timeout: 1_000
 end

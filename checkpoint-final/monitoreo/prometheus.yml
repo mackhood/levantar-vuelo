@@ -1,0 +1,29 @@
+# Prometheus para docker compose. Le pide GET /metrics a cada nodo cada 5 s.
+#
+# No pasa por nginx: nginx reparte los pedidos, y cada scrape caería en un
+# nodo distinto. Prometheus le pregunta al DNS de Docker por "app" (devuelve la
+# IP de cada réplica, igual que libcluster) y scrapea cada IP. Si se suma un
+# nodo con --scale app=4, aparece solo en el próximo refresco.
+#
+# Dos jobs, uno por sitio: así `up{job="contingencia"}` dice si Prometheus
+# alcanza al sitio de contingencia (con el enlace cortado, no).
+#
+# La versión para Kubernetes está en monitoreo/prometheus-k8s.yml.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: principal
+    dns_sd_configs:
+      - names: [app]
+        type: A
+        port: 4000
+        refresh_interval: 5s
+
+  - job_name: contingencia
+    dns_sd_configs:
+      - names: [contingencia]
+        type: A
+        port: 4000
+        refresh_interval: 5s

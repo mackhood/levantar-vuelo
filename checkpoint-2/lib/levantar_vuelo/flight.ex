@@ -9,6 +9,7 @@ defmodule LevantarVuelo.Flight do
   defstruct [
     :id,
     :airline,
+    :aircraft_type,
     :origin,
     :destination,
     :departs_at,
@@ -28,6 +29,28 @@ defmodule LevantarVuelo.Flight do
   def new(attrs) do
     capacity = attrs.capacity
     struct!(__MODULE__, Map.put(attrs, :available, capacity))
+  end
+
+  @doc """
+  Los datos con los que se publicó el vuelo, como los espera `new/1`. Es la
+  vuelta de `new/1`: lo que no vino en el body (disponibilidad, reservas,
+  estado) queda afuera.
+
+  Lo usa el `ReplicaKeeper` para revivir un vuelo huérfano a partir de su
+  copia: arranca el `FlightServer` con estos datos y el proceso recupera el
+  estado real leyendo de quórum.
+  """
+  def attrs(%__MODULE__{} = flight) do
+    %{
+      id: flight.id,
+      airline: flight.airline,
+      aircraft_type: flight.aircraft_type,
+      origin: flight.origin,
+      destination: flight.destination,
+      departs_at: flight.departs_at,
+      offer_ends_at: flight.offer_ends_at,
+      capacity: flight.capacity
+    }
   end
 
   # --- Reservar (F4) ---

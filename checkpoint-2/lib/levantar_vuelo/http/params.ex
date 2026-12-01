@@ -19,13 +19,15 @@ defmodule LevantarVuelo.Params do
   def flight(%{
         "id" => id,
         "airline" => airline,
+        "aircraft_type" => aircraft_type,
         "origin" => origin,
         "destination" => destination,
         "departs_at" => departs_at,
         "offer_ends_at" => offer_ends_at,
         "capacity" => %{"window" => window, "aisle" => aisle, "middle" => middle}
       })
-      when text(id) and text(airline) and text(origin) and text(destination) and
+      when text(id) and text(airline) and text(aircraft_type) and text(origin) and
+             text(destination) and
              count(window) and count(aisle) and count(middle) do
     with {:ok, departs_at} <- datetime(departs_at, "departs_at"),
          {:ok, offer_ends_at} <- datetime(offer_ends_at, "offer_ends_at") do
@@ -33,6 +35,7 @@ defmodule LevantarVuelo.Params do
        %{
          id: id,
          airline: airline,
+         aircraft_type: aircraft_type,
          origin: origin,
          destination: destination,
          departs_at: departs_at,
@@ -44,17 +47,27 @@ defmodule LevantarVuelo.Params do
 
   def flight(_body) do
     {:error,
-     "se esperan id, airline, origin y destination (texto), departs_at y offer_ends_at " <>
+     "se esperan id, airline, aircraft_type, origin y destination (texto), departs_at y offer_ends_at " <>
        "(fecha ISO 8601) y capacity con window, aisle y middle (enteros >= 0)"}
   end
 
   @doc "POST /alerts. `date` (\"2026-12-20\") y `month` (%{year, month}) son opcionales."
-  def alert(%{"id" => id, "user_id" => user_id, "origin" => origin, "destination" => destination} = body)
+  def alert(
+        %{"id" => id, "user_id" => user_id, "origin" => origin, "destination" => destination} =
+          body
+      )
       when text(id) and text(user_id) and text(origin) and text(destination) do
     with {:ok, date} <- optional_date(body["date"]),
          {:ok, month} <- optional_month(body["month"]) do
       {:ok,
-       %{id: id, user_id: user_id, origin: origin, destination: destination, date: date, month: month}}
+       %{
+         id: id,
+         user_id: user_id,
+         origin: origin,
+         destination: destination,
+         date: date,
+         month: month
+       }}
     end
   end
 
@@ -78,7 +91,8 @@ defmodule LevantarVuelo.Params do
     end
   end
 
-  def seats(_body), do: {:error, "se espera seats: una lista no vacía de window, aisle, middle o any"}
+  def seats(_body),
+    do: {:error, "se espera seats: una lista no vacía de window, aisle, middle o any"}
 
   # ---------------------------------------------------------------------------
 
