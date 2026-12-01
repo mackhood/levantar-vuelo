@@ -1,0 +1,114 @@
+# Reglas de alerta de Prometheus. Las usan las dos configuraciones
+# (prometheus.yml en compose y prometheus-k8s.yml en kind).
+#
+# Prometheus evalúa cada regla cada 5 s (evaluation_interval). Una alerta
+# "pendiente" pasa a "disparada" si la condición se sostiene durante `for`: así
+# un instante raro (un solo scrape) no la prende.
+#
+# No hay Alertmanager: nadie recibe un mail ni un mensaje. Las alertas se ven
+# en Prometheus (http://localhost:9090/alerts) y en el panel "Alertas" del
+# tablero de Grafana, que lee la serie ALERTS.
+#
+# Basado en las reglas de la versión de monitoreo de apacay-utn/levantar-vuelo.
+groups:
+  - name: levantar-vuelo
+    rules:
+      # --- Nodos ---
+
+      # Prometheus no alcanza un nodo que el DNS sigue listando: un nodo
+      # colgado o del otro lado de una partición. El cluster sigue (CP), pero
+      # ese nodo no puede confirmar nada.
+      - alert: NodoInalcanzable
+        expr: up{job="principal"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "No se puede leer /metrics de {{ $labels.instance }}"
+          description: "Hace más de 15 s que Prometheus no alcanza a este nodo de la región principal: caído o particionado."
+
+      # Un pod que se cae sale del DNS, y con él su serie `up`: nunca vale 0.
+      # Por eso esta cuenta los nodos que responden. Con menos de 3, algunos
+      # vuelos tienen solo 2 miembros que votan: una falla más y se quedan sin
+      # mayoría.
+      - alert: RegionIncompleta
+        expr: (count(up{job="principal"} == 1) or vector(0)) < 3
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "La región principal tiene {{ $value }} nodo(s) respondiendo"
+          description: "Con menos de 3 nodos, una falla más deja vuelos sin mayoría (503)."
+
+      # --- Contingencia ---
+
+      # El líder de algún vuelo tiene entradas confirmadas que todavía no
+      # llegaron a contingencia. Es lo que se perdería si hubiera que declarar
+      # el desastre (RPO). Con el enlace sano vuelve a 0 enseguida.
+      - alert: ContingenciaAtrasada
+        expr: max(levantar_raft_lag_entries{site="contingencia"}) > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "A contingencia le faltan {{ $value }} entradas del peor vuelo"
+          description: "La copia de contingencia está atrasada hace más de 30 s: ¿se cortó el enlace? Promoverla ahora perdería esas ventas."
+
+      # --- Pedidos ---
+
+      # Más del 10% de los pedidos termina en 5xx: sin mayoría (timeout),
+      # nodo saturado o un error.
+      - alert: Errores5xx
+        expr: |
+          sum(rate(levantar_http_requests_total{status=~"5.."}[30s]))
+            / sum(rate(levantar_http_requests_total[30s])) > 0.1
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} de los pedidos da 5xx"
+          description: "Más del 10% de los pedidos de los últimos 30 s terminaron en error del servidor."
+
+      # Operaciones que no llegaron a confirmarse en la mayoría. Durante una
+      # elección hay unas pocas; si siguen, el vuelo no tiene mayoría.
+      - alert: VuelosSinMayoria
+        expr: sum(rate(levantar_flight_operations_total{result="timeout"}[30s])) > 0
+        for: 20s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Operaciones sin confirmar por falta de mayoría"
+          description: "Hace más de 20 s que hay operaciones que vencen sin que la mayoría del grupo Raft las confirme."
+
+      # Un nodo superó su capacidad (simulada) y rechaza con 503 antes de
+      # llegar a Raft: seguro que no se aplicó, el cliente puede reintentar.
+      - alert: NodoSaturado
+        expr: sum by (instance) (rate(levantar_flight_operations_total{result="saturated"}[30s])) > 0
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} rechaza pedidos por capacidad"
+          description: "El nodo rechaza {{ printf \"%.1f\" $value }} operaciones/s por estar saturado. Es la señal para escalar."
+
+      # Aviso temprano: el líder de un vuelo no da abasto y los pedidos se
+      # encolan. Si sigue, después vienen los timeouts.
+      - alert: ColaAcumulada
+        expr: max(levantar_flight_queue) > 100
+        for: 10s
+        labels:
+          severity: info
+        annotations:
+          summary: "El líder de un vuelo tiene {{ $value }} pedidos en cola"
+          description: "Un vuelo muy pedido tiene un solo líder: es un límite conocido del diseño."
+
+      # Mucho tráfico sostenido. El umbral es para la demo: el generador de
+      # carga del laboratorio lo pasa.
+      - alert: PicoDeDemanda
+        expr: sum(rate(levantar_http_requests_total[30s])) > 200
+        for: 10s
+        labels:
+          severity: info
+        annotations:
+          summary: "Pico de demanda: {{ printf \"%.0f\" $value }} pedidos/s"
+          description: "Más de 200 pedidos por segundo sostenidos durante 10 s."

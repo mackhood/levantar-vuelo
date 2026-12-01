@@ -70,6 +70,7 @@ defmodule LevantarVuelo.MetricsTest do
     assert body =~ ~s(levantar_flight_seats_sold{flight_id="fl_metrics"} 2)
     assert body =~ ~s(levantar_flight_seats_capacity{flight_id="fl_metrics"} 3)
     assert body =~ ~r/levantar_raft_term\{flight_id="fl_metrics"\} \d+/
+    assert body =~ ~r/levantar_flight_queue\{flight_id="fl_metrics"\} \d+/
     assert body =~ ~r/levantar_raft_members\{state="leader",membership="voter"\} \d+/
     assert body =~ ~s(levantar_flight_operations_total{op="reserve",result="ok"} 1)
     assert body =~ ~s(levantar_flight_operations_total{op="assign_seats",result="ok"} 1)

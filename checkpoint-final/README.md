@@ -33,7 +33,7 @@ El porqué de cada decisión está en [docs/tradeoffs.md](docs/tradeoffs.md). El
 | Operaciones sobre vuelos por resultado (`ok`, `unavailable`, `timeout`, `saturated`) | `Flights.local/2`, en el nodo que atiende el vuelo |
 | Raft: miembros por estado, elecciones, término y latencia de commit, atraso de cada copia | Leídos de `ra` (`key_metrics`, contadores de seshat, `members_info`) |
 | Ventas: asientos vendidos y totales, vuelos por estado | **Solo el líder** de cada vuelo los exporta: si no, `sum` contaría tres veces |
-| Prometheus y Grafana en docker compose y en kind, con el tablero "Levantar Vuelo" | `monitoreo/`, `k8s/monitoreo/`, `k8s/monitoreo.sh` |
+| Prometheus y Grafana en docker compose y en kind, con el tablero "Levantar Vuelo" y reglas de alerta | `monitoreo/`, `k8s/monitoreo/`, `k8s/monitoreo.sh` |
 
 ### Sobre checkpoint-raft: el alta en una partición
 
@@ -86,8 +86,8 @@ docker compose up --build       # 3 nodos + contingencia (localhost:4002) + ngin
 curl localhost:4180/metrics     # las métricas del nodo que atendió (en compose: localhost:4000)
 ```
 
-- **Grafana**, `http://localhost:3000`: entra sin usuario (solo escucha en 127.0.0.1) y abre el tablero **Levantar Vuelo**: nodos arriba, pedidos por código, latencia p95, líderes por nodo, elecciones, atraso de contingencia, ocupación por vuelo, capacidad y memoria.
-- **Prometheus**, `http://localhost:9090`: en *Status → Targets* hay un target por nodo, en dos jobs (`principal` y `contingencia`). Con el enlace cortado, el de contingencia queda en rojo.
+- **Grafana**, `http://localhost:3000`: entra sin usuario (solo escucha en 127.0.0.1) y abre el tablero **Levantar Vuelo**: nodos arriba, una franja con las alertas, pedidos por código, latencia p95, líderes por nodo, elecciones, atraso de contingencia, cola del líder, ocupación por vuelo, capacidad y memoria.
+- **Prometheus**, `http://localhost:9090`: en *Status → Targets* hay un target por nodo, en dos jobs (`principal` y `contingencia`). Con el enlace cortado, el de contingencia queda en rojo. En *Alerts* están las reglas de `monitoreo/alertas.yml` (nodo caído, contingencia atrasada, 5xx, saturación, cola, pico de demanda).
 
 Prometheus no pasa por nginx ni por el Service: le pregunta al DNS por las IPs de los nodos (`app` en compose, el Service headless `levantar-vuelo-nodos` en Kubernetes) y scrapea cada una, porque cada nodo exporta solo lo suyo. El tablero se genera con `python3 monitoreo/tablero.py`. Detalle y decisiones: [docs/tradeoffs.md](docs/tradeoffs.md), sección 21.
 
@@ -214,6 +214,7 @@ k8s/
 monitoreo/
 ├── prometheus.yml           config de Prometheus para docker compose
 ├── prometheus-k8s.yml       la misma, con los nombres del DNS de Kubernetes
+├── alertas.yml              reglas de alerta (las usan las dos)
 ├── tablero.py               genera el tablero de Grafana
 └── grafana/                 fuente de datos y tablero, que Grafana carga al arrancar
 ```

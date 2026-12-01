@@ -341,6 +341,33 @@ defmodule Lab.InfraTest do
       {:ok, _} = Compose.destroy_main()
       assert [{"docker", ["compose", "-p", "checkpoint-final", "rm", "-s", "-f", "app"]}] = FakeShell.calls()
     end
+
+    # Docker Compose llama al proyecto como su carpeta. Con un nombre fijo, si
+    # la carpeta se renombra `docker ps --filter project=...` vuelve vacío y el
+    # lab se queda sin pods, sin ningún error.
+    test "el proyecto de compose se llama como la carpeta, salvo que se fije" do
+      saved = for k <- [:compose_project, :compose_dir], do: {k, Application.get_env(:lab, k)}
+
+      on_exit(fn ->
+        for {k, v} <- saved, do: if(v, do: Application.put_env(:lab, k, v), else: Application.delete_env(:lab, k))
+      end)
+
+      # Sin COMPOSE_PROJECT (o vacío): la carpeta, relativa al lab
+      Application.delete_env(:lab, :compose_project)
+      Application.put_env(:lab, :compose_dir, "..")
+      assert Compose.project_name() == "checkpoint-final"
+      Application.put_env(:lab, :compose_project, "")
+      assert Compose.project_name() == "checkpoint-final"
+
+      # Como Docker Compose: minúsculas y sin caracteres raros
+      Application.put_env(:lab, :compose_project, nil)
+      Application.put_env(:lab, :compose_dir, "/x/Mi Carpeta.2")
+      assert Compose.project_name() == "micarpeta2"
+
+      # Fijado por config: gana
+      Application.put_env(:lab, :compose_project, "otro")
+      assert Compose.project_name() == "otro"
+    end
   end
 
   test "un error de la shell se muestra con el código y la salida" do

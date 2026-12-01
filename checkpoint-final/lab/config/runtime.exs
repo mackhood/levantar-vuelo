@@ -26,7 +26,8 @@ if config_env() != :test do
     target: System.get_env("LAB_TARGET", target),
     dr_target: System.get_env("LAB_DR_TARGET", dr_target),
     kube_context: System.get_env("KUBE_CONTEXT", "kind-levantar-vuelo-raft"),
-    compose_project: System.get_env("COMPOSE_PROJECT", "checkpoint-final"),
+    # Sin COMPOSE_PROJECT, el nombre de la carpeta del compose (Lab.Infra.Compose.project_name/0)
+    compose_project: System.get_env("COMPOSE_PROJECT"),
     compose_dir: System.get_env("COMPOSE_DIR", ".."),
     compose_cookie: System.get_env("COMPOSE_COOKIE", "levantar_vuelo_dev"),
     resumen: Path.expand(System.get_env("LAB_RESUMEN", "../../../repaso-arquitecturas-concurrentes.html")),

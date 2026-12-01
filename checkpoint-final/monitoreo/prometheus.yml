@@ -13,6 +13,9 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
+# Las alertas (relativo a este archivo: el compose monta los dos en /etc/prometheus)
+rule_files: [alertas.yml]
+
 scrape_configs:
   - job_name: principal
     dns_sd_configs:

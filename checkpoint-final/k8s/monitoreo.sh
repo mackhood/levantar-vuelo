@@ -32,7 +32,8 @@ if [ "${1:-on}" = "off" ]; then
 fi
 
 paso "Monitoreo 1/3: configuración (ConfigMaps)"
-configmap prometheus-config --from-file=prometheus.yml=monitoreo/prometheus-k8s.yml
+configmap prometheus-config --from-file=prometheus.yml=monitoreo/prometheus-k8s.yml \
+  --from-file=monitoreo/alertas.yml
 configmap grafana-datasources --from-file=monitoreo/grafana/provisioning/datasources/prometheus.yml
 configmap grafana-dashboards-provider --from-file=monitoreo/grafana/provisioning/dashboards/levantar-vuelo.yml
 configmap grafana-dashboards --from-file=monitoreo/grafana/dashboards/levantar-vuelo.json
@@ -58,7 +59,7 @@ done
 echo
 if curl -sf -o /dev/null localhost:3000/api/health; then
   echo "Grafana:    http://localhost:3000  (tablero Levantar Vuelo)"
-  echo "Prometheus: http://localhost:9090  (Status > Targets: un target por pod)"
+  echo "Prometheus: http://localhost:9090  (Status > Targets: un target por pod; Alerts: las reglas)"
 else
   echo "Este cluster no publica los puertos 3000 y 9090 (se creó con un kind.yaml anterior)."
   echo "En otra terminal:"

@@ -482,6 +482,7 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 | Operaciones sobre vuelos por resultado | `Flights.local/2`, en el nodo que atendió el pedido | contador |
 | Miembros Raft por estado, elecciones | `ra:key_metrics` y los contadores de `ra` (seshat), sin llamar a los procesos | gauge, contador |
 | Término, latencia de commit, atraso de cada sitio | Lo mismo, y `ra:members_info` en el líder | gauge |
+| Pedidos en cola del líder de cada vuelo | `Process.info(pid, :message_queue_len)`: no le manda nada al proceso | gauge |
 | Asientos vendidos y totales, vuelos por estado | `ra:local_query` en el líder | gauge |
 | Capacidad simulada, memoria, procesos, nodos visibles | `Capacidad.status/0`, `:erlang` | gauge |
 
@@ -499,12 +500,27 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 
 **Las series también en memoria.** Prometheus guarda en un `tmpfs` (compose) o en un `emptyDir` de memoria (Kubernetes), con 6 h de retención, igual que el log de Raft. Grafana sí escribe su base (preferencias, paneles guardados) en el contenedor, pero ahí no hay datos de la operatoria.
 
+**Alertas.** Prometheus evalúa las reglas de `monitoreo/alertas.yml` cada 5 s (las mismas en compose y en kind). Cada una tiene un `for`: la condición tiene que sostenerse ese tiempo, así un scrape raro no la dispara. El tablero las muestra en una franja arriba (amarillo pendiente, rojo disparada).
+
+| Alerta | Condición | Qué dice |
+|---|---|---|
+| `NodoInalcanzable` | Un nodo principal con `up == 0` por 15 s | Está en el DNS pero no responde: colgado o particionado |
+| `RegionIncompleta` | Menos de 3 nodos principales respondiendo por 15 s | Un pod caído sale del DNS y su `up` desaparece: por eso se cuentan los que responden |
+| `ContingenciaAtrasada` | Atraso de contingencia mayor a 0 por 30 s | Lo que se perdería al declarar el desastre (RPO); con el enlace sano vuelve a 0 enseguida |
+| `Errores5xx` | Más del 10% de los pedidos con 5xx por 15 s | Sin mayoría, saturación o un error |
+| `VuelosSinMayoria` | Operaciones con `result="timeout"` por 20 s | Una elección produce unas pocas; si siguen, el vuelo no tiene mayoría |
+| `NodoSaturado` | Operaciones con `result="saturated"` por 10 s | El nodo rechaza por capacidad: la señal para escalar |
+| `ColaAcumulada` | Más de 100 pedidos en la cola de un líder por 10 s | Un vuelo muy pedido tiene un solo líder (límite conocido) |
+| `PicoDeDemanda` | Más de 200 pedidos/s por 10 s | Umbral para la demo: el generador de carga del lab lo pasa |
+
+La etiqueta `result` de las operaciones es la que permite separar los 503: en el contador HTTP, "sin mayoría" y "saturado" son el mismo código. Las reglas y la métrica de cola salen de la versión de monitoreo que armó otro integrante del grupo sobre la misma base.
+
 **Alternativas descartadas:**
 
 - **`prom_ex` o `telemetry_metrics_prometheus`.** Traen métricas de la VM y de Plug listas, pero suman dependencias, y las de Raft y ventas había que escribirlas igual.
 - **Exportar seshat tal cual.** `ra` guarda sus contadores con seshat, y en RabbitMQ el texto para Prometheus lo arma un plugin aparte. Acá se leen los que interesan con `ra:key_metrics` y `ra_counters` y se exportan en `Metrics`, con nombres y etiquetas propios.
 - **Que Prometheus descubra los pods con la API de Kubernetes** (`kubernetes_sd_configs`). Es lo habitual en un cluster real, pero necesita permisos (ServiceAccount, ClusterRole) y el DNS ya alcanza.
-- **Alertas con Alertmanager.** Para la demo alcanza con el tablero.
+- **Alertmanager.** Sirve para mandar las alertas a alguien (mail, chat). Acá nadie las recibe: se miran en Prometheus y en el tablero, que leen la serie `ALERTS`, así que sería un contenedor más sin uso.
 
 **Costo y límites:**
 

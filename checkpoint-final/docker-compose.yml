@@ -95,6 +95,7 @@ services:
       - --storage.tsdb.retention.time=6h
     volumes:
       - ./monitoreo/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoreo/alertas.yml:/etc/prometheus/alertas.yml:ro
     # Las series también en memoria, como el log de Raft: nada a disco
     tmpfs:
       - /prometheus:size=256m,uid=65534,gid=65534

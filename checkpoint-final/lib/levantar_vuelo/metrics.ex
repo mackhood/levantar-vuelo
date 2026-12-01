@@ -251,6 +251,8 @@ defmodule LevantarVuelo.Metrics do
         for(l <- leaders, l.term, do: sample("levantar_raft_term", [flight_id: l.id], l.term))),
       gauge("levantar_raft_commit_latency_ms", "Cuanto tarda una entrada en confirmarse, en los vuelos que lidera este nodo",
         for(l <- leaders, l.commit_latency, do: sample("levantar_raft_commit_latency_ms", [flight_id: l.id], l.commit_latency))),
+      gauge("levantar_flight_queue", "Pedidos esperando en la cola (mailbox) del lider de cada vuelo que lidera este nodo",
+        for(l <- leaders, n = queue_len(l.name), do: sample("levantar_flight_queue", [flight_id: l.id], n))),
       gauge("levantar_raft_lag_entries", "Entradas del log que le faltan a la copia mas atrasada de cada sitio, en los vuelos que lidera este nodo",
         for({id, %{lag: lag}} <- extras, {site, n} <- lag, do: sample("levantar_raft_lag_entries", [flight_id: id, site: site], n))),
       gauge("levantar_flight_seats_sold", "Asientos vendidos de cada vuelo que lidera este nodo",
@@ -307,6 +309,19 @@ defmodule LevantarVuelo.Metrics do
     end
   catch
     _kind, _reason -> %{}
+  end
+
+  # Todos los pedidos de un vuelo pasan por su líder, un solo proceso: si llegan
+  # más rápido de lo que confirma la mayoría, se encolan en su mailbox. Es el
+  # límite de un vuelo muy pedido, visto antes de que empiecen los timeouts.
+  # Leer el largo de la cola no le manda nada al proceso. nil si ya no está.
+  defp queue_len(name) do
+    with pid when is_pid(pid) <- Process.whereis(name),
+         {:message_queue_len, n} <- Process.info(pid, :message_queue_len) do
+      n
+    else
+      _ -> nil
+    end
   end
 
   defp elections(server) do
