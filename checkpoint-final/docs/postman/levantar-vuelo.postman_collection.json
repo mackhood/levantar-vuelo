@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Levantar Vuelo - checkpoint 2",
-    "description": "Pruebas manuales contra el cluster (nginx en el puerto 4000) y el plano de control (puerto 4001). Variables de la coleccion: base_url, control_url, flight_id, reservation_id, user_id, alert_id y container (lo completa 'Donde vive el vuelo'). Cada request trae un test que chequea el codigo esperado.",
+    "description": "Pruebas manuales contra el cluster (nginx en el puerto 4000) y el plano de control (puerto 4001). Variables de la coleccion: base_url, control_url, flight_id, reservation_id, user_id, alert_id, container (lo completa 'Donde vive el vuelo') y, para la carpeta Netsplit, aislado_url, mayoria_url, lado_a_url, lado_b_url y flight_particion (port-forward a un pod puntual). Cada request trae un test que chequea el codigo esperado.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -11,7 +11,12 @@
     { "key": "user_id", "value": "u1" },
     { "key": "alert_id", "value": "a1" },
     { "key": "control_url", "value": "http://localhost:4001" },
-    { "key": "container", "value": "checkpoint-2-app-1" }
+    { "key": "container", "value": "checkpoint-2-app-1" },
+    { "key": "aislado_url", "value": "http://localhost:4991" },
+    { "key": "mayoria_url", "value": "http://localhost:4992" },
+    { "key": "lado_a_url", "value": "http://localhost:4991" },
+    { "key": "lado_b_url", "value": "http://localhost:4992" },
+    { "key": "flight_particion", "value": "P1" }
   ],
   "item": [
     {
@@ -416,6 +421,319 @@
               "path": ["nodes", "checkpoint-2-nginx-1", "stop"]
             }
           }
+        }
+      ]
+    },
+    {
+      "name": "Netsplit (Kubernetes, con port-forward)",
+      "description": "Cortes de red sin el laboratorio: sh k8s/particion.sh corta con iptables y cada request le pega a un pod puntual por su port-forward, asi se ve lo que contesta cada lado (base_url pasa por el Service y cae en cualquier pod).",
+      "item": [
+        {
+          "name": "Aislar un nodo (sh k8s/particion.sh aislar AR1)",
+          "description": "Antes: sh k8s/particion.sh aislar AR1 (aisla al pod del lider de AR1) y los dos kubectl port-forward que imprime: el aislado en aislado_url (4991) y otro pod en mayoria_url (4992). Correr en orden. Despues de 'Leer desde la mayoria', sh k8s/particion.sh curar, esperar unos 20 s y correr el ultimo.",
+          "item": [
+            {
+              "name": "Donde vive el vuelo, segun el aislado",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('200 con el lider segun este nodo', function () { pm.response.to.have.status(200); });",
+                      "const b = pm.response.json();",
+                      "const t = b.this_node || {};",
+                      "// El nombre del test muestra lo que cree este nodo: verlo en 'Test Results'",
+                      "pm.test(`aislado: este nodo es ${t.raft_state} en el termino ${t.term}; lider ${b.leader}`, function () {});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "description": "El aislado sigue creyendose lider con el termino viejo: nadie le avisa que hubo eleccion.",
+                "url": {
+                  "raw": "{{aislado_url}}/flights/{{flight_id}}/location",
+                  "host": ["{{aislado_url}}"],
+                  "path": ["flights", "{{flight_id}}", "location"]
+                }
+              }
+            },
+            {
+              "name": "Donde vive el vuelo, segun la mayoria",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('200 con el lider segun este nodo', function () { pm.response.to.have.status(200); });",
+                      "const b = pm.response.json();",
+                      "const t = b.this_node || {};",
+                      "// El nombre del test muestra lo que cree este nodo: verlo en 'Test Results'",
+                      "pm.test(`mayoria: este nodo es ${t.raft_state} en el termino ${t.term}; lider ${b.leader}`, function () {});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "description": "Los otros dos eligieron lider en un termino mas alto.",
+                "url": {
+                  "raw": "{{mayoria_url}}/flights/{{flight_id}}/location",
+                  "host": ["{{mayoria_url}}"],
+                  "path": ["flights", "{{flight_id}}", "location"]
+                }
+              }
+            },
+            {
+              "name": "Reservar desde el aislado (503)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('503: el aislado no junta mayoria y no confirma nada', function () {",
+                      "  pm.response.to.have.status(503);",
+                      "  pm.expect(pm.response.json().reason).to.eql('timeout');",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reservation_id\": \"r-aislado\",\n  \"user_id\": \"{{user_id}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{aislado_url}}/flights/{{flight_id}}/reservations",
+                  "host": ["{{aislado_url}}"],
+                  "path": ["flights", "{{flight_id}}", "reservations"]
+                }
+              }
+            },
+            {
+              "name": "Leer desde el aislado (503)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('503: la lectura tambien pide mayoria (no devuelve un estado viejo)', function () {",
+                      "  pm.response.to.have.status(503);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{aislado_url}}/flights/{{flight_id}}",
+                  "host": ["{{aislado_url}}"],
+                  "path": ["flights", "{{flight_id}}"]
+                }
+              }
+            },
+            {
+              "name": "Reservar desde la mayoria (201)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('201: del lado de la mayoria se sigue vendiendo', function () { pm.response.to.have.status(201); });"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reservation_id\": \"r-mayoria\",\n  \"user_id\": \"{{user_id}}\"\n}"
+                },
+                "url": {
+                  "raw": "{{mayoria_url}}/flights/{{flight_id}}/reservations",
+                  "host": ["{{mayoria_url}}"],
+                  "path": ["flights", "{{flight_id}}", "reservations"]
+                }
+              }
+            },
+            {
+              "name": "Leer desde la mayoria (200)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('200', function () { pm.response.to.have.status(200); });",
+                      "// Lo compara el ultimo request, despues de curar",
+                      "pm.collectionVariables.set('reservas_mayoria', pm.response.json().reservations_count);"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{mayoria_url}}/flights/{{flight_id}}",
+                  "host": ["{{mayoria_url}}"],
+                  "path": ["flights", "{{flight_id}}"]
+                }
+              }
+            },
+            {
+              "name": "Despues de curar: el que estaba aislado ve lo mismo (200)",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('200: volvio, se puso al dia como seguidor', function () { pm.response.to.have.status(200); });",
+                      "pm.test('las mismas reservas que vio la mayoria: la del aislado no se aplico', function () {",
+                      "  pm.expect(pm.response.json().reservations_count).to.eql(Number(pm.collectionVariables.get('reservas_mayoria')));",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{aislado_url}}/flights/{{flight_id}}",
+                  "host": ["{{aislado_url}}"],
+                  "path": ["flights", "{{flight_id}}"]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Particion 2 contra 2 (sh k8s/particion.sh partir)",
+          "description": "Antes: kubectl scale deployment/levantar-vuelo --replicas=4, sh k8s/particion.sh partir y los dos kubectl port-forward que imprime (lado A en lado_a_url, lado B en lado_b_url). Esperar ~1 minuto. Cambiar flight_particion por un id nuevo cada vez. Al final: sh k8s/particion.sh curar y volver a 3 pods.",
+          "item": [
+            {
+              "name": "Crear el vuelo del lado A",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('201 o 503', function () { pm.expect(pm.response.code).to.be.oneOf([201, 503]); });",
+                      "pm.collectionVariables.set('alta_lado_a', pm.response.code);",
+                      "pm.test(`lado A: ${pm.response.code}`, function () {});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"id\": \"{{flight_particion}}\",\n  \"airline\": \"Demo\",\n  \"aircraft_type\": \"Embraer 190\",\n  \"origin\": \"EZE\",\n  \"destination\": \"MAD\",\n  \"departs_at\": \"2027-01-20T22:00:00Z\",\n  \"offer_ends_at\": \"2099-01-01T00:00:00Z\",\n  \"capacity\": { \"window\": 1, \"aisle\": 2, \"middle\": 2 }\n}"
+                },
+                "url": {
+                  "raw": "{{lado_a_url}}/flights",
+                  "host": ["{{lado_a_url}}"],
+                  "path": ["flights"]
+                }
+              }
+            },
+            {
+              "name": "Crear el vuelo del lado B",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('201 o 503', function () { pm.expect(pm.response.code).to.be.oneOf([201, 503]); });",
+                      "pm.collectionVariables.set('alta_lado_b', pm.response.code);",
+                      "pm.test(`lado B: ${pm.response.code}`, function () {});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"id\": \"{{flight_particion}}\",\n  \"airline\": \"Demo\",\n  \"aircraft_type\": \"Embraer 190\",\n  \"origin\": \"EZE\",\n  \"destination\": \"MAD\",\n  \"departs_at\": \"2027-01-20T22:00:00Z\",\n  \"offer_ends_at\": \"2099-01-01T00:00:00Z\",\n  \"capacity\": { \"window\": 1, \"aisle\": 2, \"middle\": 2 }\n}"
+                },
+                "url": {
+                  "raw": "{{lado_b_url}}/flights",
+                  "host": ["{{lado_b_url}}"],
+                  "path": ["flights"]
+                }
+              }
+            },
+            {
+              "name": "Un solo lado lo creo",
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const a = Number(pm.collectionVariables.get('alta_lado_a'));",
+                      "const b = Number(pm.collectionVariables.get('alta_lado_b'));",
+                      "pm.test(`un 201 y un 503 (A: ${a}, B: ${b})`, function () {",
+                      "  pm.expect([a, b].sort()).to.eql([201, 503]);",
+                      "});"
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "header": [],
+                "description": "Compara lo que contestaron los dos altas. Antes del arreglo daba 201 de los dos lados: dos grupos Raft para el mismo vuelo.",
+                "url": {
+                  "raw": "{{lado_a_url}}/flights/{{flight_particion}}/location",
+                  "host": ["{{lado_a_url}}"],
+                  "path": ["flights", "{{flight_particion}}", "location"]
+                }
+              }
+            }
+          ]
         }
       ]
     }

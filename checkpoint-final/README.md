@@ -208,7 +208,7 @@ k8s/
 ├── up.sh, down.sh           levantar y borrar todo
 ├── monitoreo.sh             Prometheus y Grafana (up.sh lo corre al final)
 ├── contingencia.sh          cortar el enlace, desfasar relojes, desastre, failback
-├── particion.sh             partir la región principal en dos mitades (con 4 pods)
+├── particion.sh             cortes de red sin el lab: aislar un pod o partir la región en dos (con 4)
 ├── app/                     manifiestos (6-contingencia.yaml es el sitio de contingencia)
 └── monitoreo/               manifiestos de Prometheus y Grafana
 monitoreo/
